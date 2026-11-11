@@ -3371,7 +3371,7 @@ html,body{max-width:100%;overflow-x:hidden;}
       </div>
       <div class="cw-grid" style="grid-column:1/-1;">
       <div class="mon-tile mon-synop cw-tile">
-        <div class="mon-tile-hd"><span class="mon-tile-ttl">&#127760; SYNOP 78988</span><span class="mon-tile-sub">NOAA raw live</span></div>
+        <div class="mon-tile-hd"><span class="mon-tile-ttl">&#127760; SYNOP 78988</span><span class="mon-tile-sub">Ogimet live</span></div>
         <div class="mon-synop-body">
           <div class="mon-synop-raw" id="monSynopRaw">&mdash;</div>
           <div class="cw-rose-wrap"><div id="monSynopRose"></div></div>
@@ -8626,7 +8626,6 @@ async function fetchWeatherCuracao(){
       scraped = scrapeOgimetSynop(o.text);
     }
   } catch(e){}
-  try{ const nl = await fetchNoaaTncc(); if(nl.length) scraped = overlayNoaaSynop(scraped, nl); }catch(e){}
   if(scraped) P = extractWxFromSynop(scraped, '78988');
   if(!P || P.temp_c == null){
     const wa = await fetchWeatherApiCurrent(12.19, -68.96);
@@ -9202,8 +9201,7 @@ async function fetchMonitorData(){
     fetchMonitorOM(),
     __memoAsync('sea', 15*60e3, fetchSeaTemp),
     __memoAsync('synrain', 5*60e3, function(){ return fetchSynopRainWindows('78988'); }),
-    fetchRadarNow(),
-    fetchNoaaTncc()
+    fetchRadarNow()
   ]);
   let synopP = null, bonaireVisM = null, omCurrent = null, omDaily = null, seaTemp = null, synopRaw = null, nowcast = null, synopRain = null, radarNow = null;
   if(tasks[0].status === 'fulfilled' && tasks[0].value && tasks[0].value.ok){
@@ -9211,14 +9209,6 @@ async function fetchMonitorData(){
       try{ window.__synopPAru = extractWxFromSynop(scraped, '78762'); }catch(_e){}
     } } catch(e){ console.warn('Ogimet parse failed', e); }
   }
-  try {
-    const nl = (tasks[6] && tasks[6].status === 'fulfilled') ? tasks[6].value : null;
-    if(nl && nl.length){
-      synopRaw = overlayNoaaSynop(synopRaw, nl);
-      synopP = extractWxFromSynop(synopRaw, '78988'); window.__synopPCur = synopP; window.__synopLoadedAt = Date.now();
-      try{ if(!window.__synopPAru) window.__synopPAru = null; }catch(_e){}
-    }
-  } catch(e){ console.warn('NOAA SYNOP overlay failed', e); }
   if(tasks[1].status === 'fulfilled' && tasks[1].value && tasks[1].value.ok){
     try { bonaireVisM = extractVis(tasks[1].value.text); } catch(e){ console.warn('KNMI vis parse failed', e); }
   }
