@@ -5861,7 +5861,12 @@ function switchTab(name){
       if(tafbImg){
         loadUnifiedAnalysis(tafbImg);
         // Refresh every 10 min so the chart doesn't go stale while the tab stays open
-        setInterval(function(){ loadUnifiedAnalysis(tafbImg); }, 10*60*1000);
+        if(window.__uaTimer) clearInterval(window.__uaTimer);
+        window.__uaTimer = setInterval(function(){
+          if(document.hidden) return;
+          var pn = byId('tab-maps'); if(pn && pn.classList.contains('hidden')) return;
+          loadUnifiedAnalysis(tafbImg);
+        }, 10*60*1000);
       }
     }
   }
@@ -6831,6 +6836,52 @@ function parseNoaaTnccBulletin(text, now){
   var obsHH = a[2];
   return { ms: cand, dd: a[1], hh: obsHH, mi: mi, rep: 'AAXX ' + a[1] + a[2] + a[3] + ' 78988 ' + body + '=', bodyLine: '78988 ' + body + '=' };
 }
+/* Dust calibration (read-only report): last 14 days of CAMS dust (Open-Meteo) vs TNCC METAR visibility / HZ-DU.
+   Changes nothing — shows how the dust value relates to observed visibility so thresholds can be tuned. */
+async function runDustCalibration(){
+  var out = byId('dustCalOut'); if(!out) return;
+  out.textContent = 'Loading 14 days of data…';
+  try{
+    var d = await fetchURL('https://air-quality-api.open-meteo.com/v1/air-quality?latitude=12.19&longitude=-68.96&hourly=dust,pm10&past_days=14&forecast_days=1&timezone=UTC', 2, {forceFresh:true});
+    var m = await fetchURL('https://aviationweather.gov/api/data/metar?ids=TNCC&format=raw&hours=336', 2, {forceFresh:true});
+    if(!d || !d.ok || !m || !m.ok){ out.textContent = 'Could not load data (' + (!d||!d.ok ? 'dust model' : 'METARs') + ' unavailable).'; return; }
+    var j = JSON.parse(d.text), T = j.hourly.time, DU = j.hourly.dust, dust = {};
+    T.forEach(function(t, i){ if(DU[i] != null) dust[t] = DU[i]; });
+    var now = new Date(), rows = [], z = function(x){ return String(x).padStart(2,'0'); };
+    m.text.split('\n').forEach(function(l){
+      var t = l.match(/\b(\d{2})(\d{2})(\d{2})Z\b/); if(!t) return;
+      var dd = +t[1], hh = +t[2], mi = +t[3];
+      var y = now.getUTCFullYear(), mo = now.getUTCMonth();
+      if(dd > now.getUTCDate() + 1){ mo--; if(mo < 0){ mo = 11; y--; } }
+      var ts = Date.UTC(y, mo, dd, hh + (mi >= 30 ? 1 : 0), 0);
+      var k = new Date(ts); var key = k.getUTCFullYear() + '-' + z(k.getUTCMonth()+1) + '-' + z(k.getUTCDate()) + 'T' + z(k.getUTCHours()) + ':00';
+      if(dust[key] == null) return;
+      var after = l.split(/\d{3}\d{2}(?:G\d{2})?KT|VRB\d{2}KT/)[1] || '';
+      var vm = after.match(/\s(\d{4})\s/), vis = /CAVOK/.test(l) ? 10000 : (vm ? +vm[1] : null);
+      if(vis == null) return;
+      if(vis === 9999) vis = 10000;
+      rows.push({dust: dust[key], vis: vis, hz: /\b(\+|-)?(HZ|DU|FU)\b/.test(l)});
+    });
+    if(rows.length < 20){ out.textContent = 'Only ' + rows.length + ' matched reports — not enough to compare.'; return; }
+    var q = function(a, p){ a = a.slice().sort(function(x,y){ return x-y; }); return a.length ? a[Math.min(a.length-1, Math.floor(p*a.length))] : null; };
+    var f = function(v){ return v == null ? '—' : v.toFixed(0); };
+    var bins = [['< 5', 0, 5], ['5–28', 5, 28], ['28–55', 28, 55], ['55+', 55, 1e9]];
+    var txt = rows.length + ' hourly pairs (TNCC METAR vs CAMS dust, last 14 days)\n\nDust µg/m³ | reports | vis<10 km | vis<8 km | HZ/DU\n';
+    bins.forEach(function(b){
+      var r = rows.filter(function(x){ return x.dust >= b[1] && x.dust < b[2]; }), n = r.length;
+      var pc = function(c){ return n ? Math.round(100*r.filter(c).length/n) + '%' : '—'; };
+      txt += b[0] + ' | ' + n + ' | ' + pc(function(x){ return x.vis < 10000; }) + ' | ' + pc(function(x){ return x.vis < 8000; }) + ' | ' + pc(function(x){ return x.hz; }) + '\n';
+    });
+    txt += '\nVisibility | reports | median dust | 90th pct dust\n';
+    [['10 km+', 10000, 1e9], ['8–9.9 km', 8000, 10000], ['5–7.9 km', 5000, 8000], ['< 5 km', 0, 5000]].forEach(function(b){
+      var r = rows.filter(function(x){ return x.vis >= b[1] && x.vis < b[2]; }).map(function(x){ return x.dust; });
+      txt += b[0] + ' | ' + r.length + ' | ' + f(q(r, .5)) + ' | ' + f(q(r, .9)) + '\n';
+    });
+    out.textContent = txt;
+    try{ localStorage.setItem('rwc-dustcal', txt); }catch(e){}
+  }catch(e){ out.textContent = 'Error: ' + (e && e.message || e); }
+}
+
 /* Slow-changing data: don't refetch on every 60 s Monitor tick. Failed/empty results aren't cached. */
 var __memo = {};
 function __memoAsync(key, ttl, fn){
@@ -8886,7 +8937,7 @@ function renderWxTileForecast(hours){
   var pkFeels = peakIdx(hours.map(function(x){ return x.feels; }));
   var pkPop   = peakIdx(hours.map(function(x){ return x.pop;   }));
   var pkWind  = peakIdx(hours.map(function(x){ return x.wind;  }));
-  var pkDust  = peakIdx(hours.map(function(x){ return x.dust;  }));
+  var pkDust  = peakIdx(hours.map(function(x){ return x.dustIdx != null ? x.dustIdx : x.dust; }));
   el.innerHTML = legend + hours.map(function(x, i){
     var feels = x.feels != null ? Math.round(x.feels) : null;
     var fCol = feels == null ? 'var(--muted)' : feels >= 38 ? '#ff4f4f' : feels >= 34 ? '#ff8a3d' : feels >= 30 ? '#f59e0b' : '#2ec97a';
@@ -8894,7 +8945,7 @@ function renderWxTileForecast(hours){
     var mm = x.precip != null ? x.precip : 0;
     var rCol = (pop != null && pop >= 60) || mm >= 1 ? '#4db8ff' : (pop != null && pop >= 30) ? '#7bc4f5' : 'rgba(140,180,220,0.65)';
     var dust = x.dust != null ? Math.round(x.dust) : null;
-    var dCol = fcDustCat(x.dust).col;
+    var dCol = (x.dustIdx != null ? dustIdxCat(x.dustIdx) : fcDustCat(x.dust)).col;
     var wind = x.wind != null ? Math.round(x.wind) : null;
     var wCol = wind == null ? 'var(--muted)' : wind >= 34 ? '#ff4f4f' : wind >= 25 ? '#ff8a3d' : wind >= 17 ? '#f59e0b' : '#2ec97a';
     var fPeak = i === pkFeels ? ' peak' : '';
@@ -8907,7 +8958,7 @@ function renderWxTileForecast(hours){
       '<div class="mon-wxfc-v' + rPeak + '" style="color:' + rCol + '">' + (pop != null ? pop + '%' : '—') + '</div>' +
       '<div class="mon-wxfc-v" style="color:' + rCol + '"><small>' + (mm >= 0.1 ? mm.toFixed(1) : '—') + '</small></div>' +
       '<div class="mon-wxfc-v' + wPeak + '" style="color:' + wCol + '">' + (wind != null ? wind + '<small>kt</small>' : '—') + '</div>' +
-      '<div class="mon-wxfc-v' + dPeak + '" style="color:' + dCol + '" title="' + fcDustCat(x.dust).label + ' \u00b7 ' + (dust!=null?dust:'—') + '\u00b5g/m\u00b3">' + (x.dust != null ? fcDustCat(x.dust).index : '—') + '</div>' +
+      '<div class="mon-wxfc-v' + dPeak + '" style="color:' + dCol + '" title="' + (x.dustIdx != null ? dustIdxCat(x.dustIdx).label : fcDustCat(x.dust).label) + ' \u00b7 index ' + (x.dustIdx != null ? x.dustIdx : '—') + ' \u00b7 model ' + (dust!=null?dust:'—') + '\u00b5g/m\u00b3 \u00b7 ' + (x.dustSrc || 'model') + '">' + (x.dustIdx != null ? x.dustIdx : (x.dust != null ? fcDustCat(x.dust).index : '—')) + '</div>' +
     '</div>';
   }).join('');
 }
@@ -8962,6 +9013,9 @@ async function updateWxTileForecast(){
         dustByHourKey[ts.slice(0,13)] = v;
       });
     }
+    var _dustStale = false;
+    if(Object.keys(dustByHourKey).length){ try{ window.__dustLast = {t: Date.now(), k: dustByHourKey}; }catch(e){} }
+    else if(window.__dustLast && Date.now() - window.__dustLast.t < 6*3600e3){ dustByHourKey = window.__dustLast.k; _dustStale = true; }
     var now = new Date();
     var idx = wx.hourly.time.findIndex(function(ts){ return new Date(ts) > now; });
     if(idx < 0) idx = 0;
@@ -8985,6 +9039,13 @@ async function updateWxTileForecast(){
         dust: (i === idx && _liveDustUg != null) ? _liveDustUg : _dustVal
       });
     }
+    try{
+      var _liveI = (window.__monDust && window.__monDust.index != null) ? window.__monDust.index : null;
+      var _liveM = (window.__monDust && window.__monDust.camsUg != null) ? fcDustCat(window.__monDust.camsUg).index : null;
+      var _ser = buildDustIdxSeries(hours.map(function(h){ return h.dust; }), _liveI, _liveM);
+      var _anyModel = hours.some(function(h){ return h.dust != null; });
+      hours.forEach(function(h, k){ h.dustIdx = _ser[k]; h.dustSrc = _anyModel ? (_liveI != null ? 'model corrected by observations' : 'model') + (_dustStale ? ' (older model data)' : '') : (_liveI != null ? 'observations only' : 'n/a'); });
+    }catch(e){}
     __wxFcCache = {t: Date.now(), hours: hours};
     renderWxTileForecast(hours);
   } catch(e){ renderWxTileForecast(__wxFcCache ? __wxFcCache.hours : null); }
@@ -12071,6 +12132,31 @@ async function fetchForecastDust(){
    twenties even during a real event, so almost everything landed in the
    "Clear/0" bucket regardless of actual conditions — this is why the 12h
    forecast strip and the live Dust Index tile mostly showed 0. */
+function dustIdxCat(index){
+  var label, col;
+  if(index >= 65)      { label = 'Severe';  col = '#ff4f4f'; }
+  else if(index >= 40) { label = 'Active';  col = '#ff8a3d'; }
+  else if(index >= 18) { label = 'Light';   col = '#f59e0b'; }
+  else                 { label = 'Clear';   col = '#2ec97a'; }
+  return {label: label, col: col, index: index};
+}
+/* Robust hourly dust INDEX (0-100) for the Current 12 h strip.
+   model idx per hour (CAMS ug/m3 -> fcDustCat scale) -> 3-pt smoothing (.25/.5/.25)
+   -> shift by the observed bias (live Dust Index minus model index now), fading 15 %/hour,
+   so observed visibility/PM10/SYNOP can raise OR lower the near hours. Hour 0 = live index exactly. */
+function buildDustIdxSeries(ugs, liveIdx, liveModelIdx){
+  var raw = ugs.map(function(v){ return v == null ? null : fcDustCat(v).index; });
+  var have = raw.filter(function(v){ return v != null; }).length;
+  if(!have) return ugs.map(function(_, i){ return liveIdx != null ? Math.max(0, Math.min(100, Math.round(liveIdx * Math.pow(0.9, i)))) : null; });
+  var fill = raw.slice(); // fill gaps from nearest known hour
+  for(var i = 0; i < fill.length; i++) if(fill[i] == null){ var j = i-1; while(j >= 0 && fill[j] == null) j--; if(j < 0){ j = i+1; while(j < fill.length && fill[j] == null) j++; } fill[i] = fill[j] != null ? fill[j] : 0; }
+  var sm = fill.map(function(v, i){ var a = fill[Math.max(0, i-1)], b = fill[Math.min(fill.length-1, i+1)]; return .25*a + .5*v + .25*b; });
+  var bias = (liveIdx != null && liveModelIdx != null) ? liveIdx - liveModelIdx : 0;
+  return sm.map(function(v, i){
+    if(i === 0 && liveIdx != null) return Math.round(liveIdx);
+    return Math.max(0, Math.min(100, Math.round(v + bias * Math.pow(0.85, i))));
+  });
+}
 function fcDustCat(v){
   if(v == null) return {label: '\u2014', col: 'var(--muted)', pct: 0, index: null};
   var index;
@@ -14990,8 +15076,19 @@ async function init(){
 })();
 
 /* Background refresh intervals (NO 60s vis interval — removed per FIX #4) */
-setInterval(() => { if(!testMode && !hidden()) refreshAllMetars(); }, 60000);setInterval(() => { if(!testMode && !hidden()){ loadAllTAFs(); loadAllSynops(); } }, 300000);
-setInterval(() => { if(!testMode && !hidden()) fetchStationsData(); }, 60000);  // always refresh (Monitor island-avg + Stations tab both need fresh data)
+/* Run a 60 s job every minute only while one of its tabs is open; otherwise at most every `slowMs`. */
+function __tabShown(ids){ return ids.some(function(i){ var e = byId(i); return e && !e.classList.contains('hidden'); }); }
+function __throttled(ids, slowMs, fn){
+  var last = 0;
+  return function(){
+    var now = Date.now();
+    if(__tabShown(ids) || now - last >= slowMs){ last = now; fn(); }
+  };
+}
+var __metarTick = __throttled(['tab-monitor','tab-aviation'], 180000, function(){ refreshAllMetars(); });
+var __stationsTick = __throttled(['tab-monitor','tab-stations','tab-stationsgraph'], 300000, function(){ fetchStationsData(); });
+setInterval(() => { if(!testMode && !hidden()) __metarTick(); }, 60000);setInterval(() => { if(!testMode && !hidden()){ loadAllTAFs(); loadAllSynops(); } }, 300000);
+setInterval(() => { if(!testMode && !hidden()) __stationsTick(); }, 60000);  // always refresh (Monitor island-avg + Stations tab both need fresh data)
 setInterval(() => { if(!testMode && !hidden() && typeof loadKnmiData === 'function') loadKnmiData(false); }, 300000);  // KNMI updates ~10min; refresh every 5min for Graphics + KNMI tab
 /* Is a view that actually displays the multi-model ensemble on screen?
    The idle prefetch sets forecastTabOpened=true even for a user who never
@@ -15292,6 +15389,8 @@ function buildSettingsPanel(){
     <div>
       <div class="settings-section-ttl">Tools</div>
       <button onclick="document.getElementById('help-modal').classList.remove('hidden')" style="width:100%;padding:9px;border-radius:10px;border:1px solid var(--bdrb);background:rgba(77,184,255,0.08);color:var(--txt);font-family:var(--cond);font-weight:700;font-size:16.5px;letter-spacing:.5px;cursor:pointer;margin-bottom:8px;">&#10067; Keyboard Shortcuts</button>
+      <button onclick="runDustCalibration()" style="width:100%;padding:9px;border-radius:10px;border:1px solid var(--bdrb);background:rgba(245,158,11,0.08);color:var(--txt);font-family:var(--cond);font-weight:700;font-size:16px;margin-bottom:6px;">Dust calibration report</button>
+      <pre id="dustCalOut" style="white-space:pre-wrap;font-family:var(--mono,monospace);font-size:12px;color:var(--muted);margin:0 0 8px;"></pre>
       <div class="wxalert-row"><span class="wxa-lbl">Test mode</span><label class="wxa-tog"><input type="checkbox" id="settingsTestToggle" ${testMode?'checked':''} onchange="toggleTestModeFromSettings(this.checked)"><span class="wxa-sl"></span></label></div>
     </div>
     <div>
