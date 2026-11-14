@@ -94,7 +94,7 @@ function edgeClearPx(e){
 html,body{height:100%;background:var(--bg);color:var(--txt);font-family:var(--sans);overflow-x:hidden;-webkit-text-size-adjust:100%;text-size-adjust:100%;}
 body{touch-action:manipulation;-webkit-tap-highlight-color:transparent;}
 /* Reload countdown bar */
-#reloadBar{position:fixed;top:var(--edge-clear,0px);left:0;right:0;height:3px;z-index:9999;background:rgba(77,184,255,0.07);pointer-events:none;}
+#reloadBar{position:fixed;top:var(--edge-clear,0px);left:0;right:0;height:3px;z-index:2147483647;transform:translateZ(0);background:rgba(77,184,255,0.07);pointer-events:none;}
 #reloadBarFill{height:100%;width:0%;background:linear-gradient(90deg,var(--acc2),var(--acc),#7dd3fc);box-shadow:0 0 8px var(--acc),0 0 16px rgba(77,184,255,0.4);transition:width 0.6s linear;border-radius:0 2px 2px 0;}
 #reloadBar.flash #reloadBarFill{animation:reloadFlash .55s ease-out;}
 @keyframes reloadFlash{0%{box-shadow:0 0 8px var(--acc),0 0 32px rgba(77,184,255,0.9);}100%{box-shadow:0 0 8px var(--acc),0 0 16px rgba(77,184,255,0.4);}}
@@ -5920,9 +5920,11 @@ function wxFitFrame(id){
 }
 function wxFitFrames(){ wxFitFrame('synopEncFrame'); wxFitFrame('skewtFrame'); }
 window.wxFitFrame = wxFitFrame; window.wxFitFrames = wxFitFrames;
-window.addEventListener('resize', wxFitFrames);
+var __fitRaf = 0;
+function wxFitFramesSoon(){ if(__fitRaf) return; __fitRaf = requestAnimationFrame(function(){ __fitRaf = 0; wxFitFrames(); }); }
+window.addEventListener('resize', wxFitFramesSoon);
 window.addEventListener('orientationchange', function(){ setTimeout(wxFitFrames, 250); });
-if(window.visualViewport) window.visualViewport.addEventListener('resize', wxFitFrames);
+if(window.visualViewport) window.visualViewport.addEventListener('resize', wxFitFramesSoon);
 
 function switchWxView(view, btn){
   if(btn) document.querySelectorAll('.wx-style-btn').forEach(b=>b.classList.toggle('active',b===btn));
@@ -8920,7 +8922,7 @@ function renderWxTileForecast(hours){
     '<div class="mon-wxfc-l">Rain</div>' +
     '<div class="mon-wxfc-l">mm</div>' +
     '<div class="mon-wxfc-l">Wind</div>' +
-    '<div class="mon-wxfc-l">Dust</div>' +
+    '<div class="mon-wxfc-l">Dust <small>&micro;g</small></div>' +
   '</div>';
   // Peak hour per row (Feels/Rain chance/Wind/Dust) gets highlighted below.
   // Compare on the raw (unrounded) values and highlight a single cell: the
@@ -8937,7 +8939,7 @@ function renderWxTileForecast(hours){
   var pkFeels = peakIdx(hours.map(function(x){ return x.feels; }));
   var pkPop   = peakIdx(hours.map(function(x){ return x.pop;   }));
   var pkWind  = peakIdx(hours.map(function(x){ return x.wind;  }));
-  var pkDust  = peakIdx(hours.map(function(x){ return x.dustIdx != null ? x.dustIdx : x.dust; }));
+  var pkDust  = peakIdx(hours.map(function(x){ return x.dust; }));
   el.innerHTML = legend + hours.map(function(x, i){
     var feels = x.feels != null ? Math.round(x.feels) : null;
     var fCol = feels == null ? 'var(--muted)' : feels >= 38 ? '#ff4f4f' : feels >= 34 ? '#ff8a3d' : feels >= 30 ? '#f59e0b' : '#2ec97a';
@@ -8945,7 +8947,7 @@ function renderWxTileForecast(hours){
     var mm = x.precip != null ? x.precip : 0;
     var rCol = (pop != null && pop >= 60) || mm >= 1 ? '#4db8ff' : (pop != null && pop >= 30) ? '#7bc4f5' : 'rgba(140,180,220,0.65)';
     var dust = x.dust != null ? Math.round(x.dust) : null;
-    var dCol = (x.dustIdx != null ? dustIdxCat(x.dustIdx) : fcDustCat(x.dust)).col;
+    var dCol = fcDustCat(x.dust).col;
     var wind = x.wind != null ? Math.round(x.wind) : null;
     var wCol = wind == null ? 'var(--muted)' : wind >= 34 ? '#ff4f4f' : wind >= 25 ? '#ff8a3d' : wind >= 17 ? '#f59e0b' : '#2ec97a';
     var fPeak = i === pkFeels ? ' peak' : '';
@@ -8958,7 +8960,7 @@ function renderWxTileForecast(hours){
       '<div class="mon-wxfc-v' + rPeak + '" style="color:' + rCol + '">' + (pop != null ? pop + '%' : '—') + '</div>' +
       '<div class="mon-wxfc-v" style="color:' + rCol + '"><small>' + (mm >= 0.1 ? mm.toFixed(1) : '—') + '</small></div>' +
       '<div class="mon-wxfc-v' + wPeak + '" style="color:' + wCol + '">' + (wind != null ? wind + '<small>kt</small>' : '—') + '</div>' +
-      '<div class="mon-wxfc-v' + dPeak + '" style="color:' + dCol + '" title="' + (x.dustIdx != null ? dustIdxCat(x.dustIdx).label : fcDustCat(x.dust).label) + ' \u00b7 index ' + (x.dustIdx != null ? x.dustIdx : '—') + ' \u00b7 model ' + (dust!=null?dust:'—') + '\u00b5g/m\u00b3 \u00b7 ' + (x.dustSrc || 'model') + '">' + (x.dustIdx != null ? x.dustIdx : (x.dust != null ? fcDustCat(x.dust).index : '—')) + '</div>' +
+      '<div class="mon-wxfc-v' + dPeak + '" style="color:' + dCol + '" title="' + fcDustCat(x.dust).label + ' \u00b7 ' + (x.dust != null ? dustFmt(x.dust) : '\u2014') + ' \u00b5g/m\u00b3">' + (x.dust != null ? dustFmt(x.dust) : '\u2014') + '</div>' +
     '</div>';
   }).join('');
 }
@@ -9039,13 +9041,6 @@ async function updateWxTileForecast(){
         dust: (i === idx && _liveDustUg != null) ? _liveDustUg : _dustVal
       });
     }
-    try{
-      var _liveI = (window.__monDust && window.__monDust.index != null) ? window.__monDust.index : null;
-      var _liveM = (window.__monDust && window.__monDust.camsUg != null) ? fcDustCat(window.__monDust.camsUg).index : null;
-      var _ser = buildDustIdxSeries(hours.map(function(h){ return h.dust; }), _liveI, _liveM);
-      var _anyModel = hours.some(function(h){ return h.dust != null; });
-      hours.forEach(function(h, k){ h.dustIdx = _ser[k]; h.dustSrc = _anyModel ? (_liveI != null ? 'model corrected by observations' : 'model') + (_dustStale ? ' (older model data)' : '') : (_liveI != null ? 'observations only' : 'n/a'); });
-    }catch(e){}
     __wxFcCache = {t: Date.now(), hours: hours};
     renderWxTileForecast(hours);
   } catch(e){ renderWxTileForecast(__wxFcCache ? __wxFcCache.hours : null); }
@@ -12000,16 +11995,12 @@ const FORECAST_MODELS = [
   {key:'gem_seamless',               name:'GEM',      org:'MSC \u00b7 Canada',        color:'#ff8a3d'},
   {key:'jma_seamless',               name:'JMA',      org:'JMA \u00b7 Japan',         color:'#ffe44d'},
   {key:'meteofrance_seamless',       name:'MF',       org:'M\u00e9t\u00e9o-France',        color:'#f472b6'},
-  {key:'meteofrance_arome_france',   name:'AROME',    org:'MF AROME',            color:'#fb7185'},
-  {key:'meteofrance_arome_france_hd',name:'AROME-HD', org:'MF AROME HD',         color:'#f9a8d4'},
   {key:'knmi_seamless',              name:'KNMI',     org:'KNMI \u00b7 Caribbean',    color:'#fb923c'},
-  {key:'knmi_harmonie_arome_europe', name:'KNMI-AR',  org:'KNMI HARMONIE',       color:'#fdba74'},
   /* Regional mesoscale models for the Caribbean \u2014 flagged experimental (exp):
      if Open-Meteo rejects a key, the fetch cascade drops these and retries. */
   {key:'meteofrance_arome_antilles',      name:'AROME-AN', org:'MF AROME Antilles',   color:'#f0abfc', exp:true},
   {key:'knmi_harmonie_arome_caribbean',   name:'HARM-CAR', org:'KNMI HARMONIE Carib', color:'#fbbf24', exp:true},
   {key:'ukmo_seamless',              name:'UKMO',     org:'UK Met Office',       color:'#06b6d4'},
-  {key:'metno_nordic',               name:'METNO',    org:'MET \u00b7 Norway',        color:'#22d3ee'},
   {key:'dmi_seamless',               name:'DMI',      org:'DMI \u00b7 Denmark',       color:'#a3e635'},
   {key:'bom_access_global',          name:'ACCESS',   org:'BOM \u00b7 Australia',     color:'#fde047'},
   {key:'cma_grapes_global',          name:'CMA',      org:'CMA \u00b7 China',         color:'#fca5a5'}
@@ -12132,6 +12123,8 @@ async function fetchForecastDust(){
    twenties even during a real event, so almost everything landed in the
    "Clear/0" bucket regardless of actual conditions — this is why the 12h
    forecast strip and the live Dust Index tile mostly showed 0. */
+/* µg/m³ for display: one decimal below 10 so values under 1 still show (0.4, not 0). */
+function dustFmt(v){ return v < 10 ? (Math.round(v*10)/10).toFixed(1) : String(Math.round(v)); }
 function dustIdxCat(index){
   var label, col;
   if(index >= 65)      { label = 'Severe';  col = '#ff4f4f'; }
@@ -15001,7 +14994,8 @@ document.querySelectorAll('.atcplayer').forEach(player => {
 const hidden = () => document.hidden;
 
 buildMetarGrid();
-try{ startOverview(); }catch(e){}
+/* Aviation overview METARs are only shown on the Aviation tab (switchTab starts it on first open) — don't fetch them at launch. */
+try{ var _avp = byId('tab-aviation'); if(_avp && !_avp.classList.contains('hidden') && !window.__ovwStarted){ window.__ovwStarted = true; startOverview(); } }catch(e){}
 /* apply saved Monitor dashboard style (current / sky / gauges) */
 try { setMonStyle(__monStyle); } catch(e){}
 // Sync the top-level Current/Monitor tab highlight with the restored style —
