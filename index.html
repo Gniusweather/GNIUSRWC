@@ -13425,10 +13425,45 @@ window.refreshSpagPanel = refreshSpagPanel;
    plane. Endpoints are tried in order so one outage doesn't kill the layer. */
 // Centred on Curaçao/Hato (TNCC) with a tight radius — we only show Curaçao traffic.
 var FLIGHT_SRCS = [
+  'https://api.airplanes.live/v2/point/12.19/-68.96/90',
   'https://api.adsb.lol/v2/lat/12.19/lon/-68.96/dist/90',
-  'https://opendata.adsb.fi/api/v2/lat/12.19/lon/-68.96/dist/90',
-  'https://api.airplanes.live/v2/point/12.19/-68.96/90'
+  'https://opendata.adsb.fi/api/v2/lat/12.19/lon/-68.96/dist/90'
 ];
+/* Aircraft list for a radius in NM. Direct first; if the browser is refused
+   (no CORS), go through public relays. Replies older than 60 s are rejected so a
+   cached relay copy never shows as live traffic. Returns null on failure. */
+var __flightWhy = '', __flightRoute = null;
+async function getFlightData(radius){
+  var routes = [
+    function(u){ return u; },
+    function(u){ return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u + '?t=' + Math.floor(Date.now()/15000)); },
+    function(u){ return 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u); },
+    function(u){ return 'https://corsproxy.io/?url=' + encodeURIComponent(u); }
+  ];
+  var tries = [], seen = {}, deadline = Date.now() + 25000;
+  if(__flightRoute) tries.push(__flightRoute);          // last route that worked
+  routes.forEach(function(_, r){ FLIGHT_SRCS.forEach(function(_u, i){ tries.push([r, i]); }); });
+  __flightWhy = 'no reply';
+  for(var k = 0; k < tries.length && Date.now() < deadline; k++){
+    var t = tries[k]; if(seen[t]) continue; seen[t] = 1;
+    var ac = new AbortController();
+    var to = setTimeout(function(){ ac.abort(); }, 6000);
+    try{
+      var res = await fetch(routes[t[0]](FLIGHT_SRCS[t[1]].replace(/90$/, String(radius))), {signal: ac.signal, cache:'no-store'});
+      if(!res.ok){ __flightWhy = 'HTTP ' + res.status; continue; }
+      var j = await res.json();
+      var list = j && (j.ac || j.aircraft);
+      if(!list){ __flightWhy = 'unreadable reply'; continue; }
+      var when = +j.now || 0; if(when && when < 1e11) when *= 1000;
+      if(when && Date.now() - when > 60000){ __flightWhy = 'only old data'; continue; }
+      __flightRoute = t;
+      return list;
+    }catch(e){ __flightWhy = 'blocked or timed out'; }
+    finally{ clearTimeout(to); }
+  }
+  __flightRoute = null;
+  return null;
+}
 function planeSvg(col){
   // Plane pointing NORTH (0°); caller rotates the wrapper by the track angle.
   return '<svg width="26" height="26" viewBox="0 0 24 24" fill="'+col+'" stroke="rgba(0,0,0,0.55)" stroke-width="0.6">'+
@@ -13483,22 +13518,12 @@ async function fetchAtcTraffic(){
   if(__atcBusy || !atcMap || !atcVisible()) return;
   __atcBusy = true;
   var data = null;
-  try{
-    for(var i = 0; i < FLIGHT_SRCS.length && !data; i++){
-      try{
-        var ac = new AbortController();
-        var to = setTimeout(function(){ ac.abort(); }, 8000);
-        var r = await fetch(FLIGHT_SRCS[i].replace(/90$/, '150'), {signal: ac.signal, headers:{'Accept':'application/json'}});
-        if(r.ok){ var j = await r.json(); if(j && (j.ac || j.aircraft)) data = j.ac || j.aircraft; }
-        clearTimeout(to);
-      }catch(e){}
-    }
-  } finally { __atcBusy = false; }
+  try{ data = await getFlightData(150); } finally { __atcBusy = false; }
   var st = byId('atcStatus');
   if(!data){
     // keep recent planes briefly, then clear so stale positions never look live
     if(Date.now() - __atcLastOk > 60000) atcPlaneLayer.clearLayers();
-    if(st) st.textContent = 'Flight data unavailable \u2014 retrying';
+    if(st) st.textContent = 'Flight data unavailable (' + __flightWhy + ') \u2014 retrying';
     return;
   }
   __atcLastOk = Date.now();
@@ -13538,18 +13563,7 @@ async function fetchCondFlights(){
   if(_mapTab && _mapTab.classList.contains('hidden')) return;
   if(__flightBusy || !condFlightLayer || !__condMapLayers.flights) return;
   __flightBusy = true;
-  var data = null;
-  for(var i=0;i<FLIGHT_SRCS.length;i++){
-    try{
-      var ac = new AbortController();
-      var to = setTimeout(function(){ ac.abort(); }, 8000);
-      var r = await fetch(FLIGHT_SRCS[i], {signal:ac.signal, headers:{'Accept':'application/json'}});
-      clearTimeout(to);
-      if(!r.ok) continue;
-      var j = await r.json();
-      if(j && (j.ac || j.aircraft)){ data = j.ac || j.aircraft; break; }
-    }catch(e){}
-  }
+  var data = await getFlightData(90);
   __flightBusy = false;
   if(!data || !condFlightLayer || !__condMapLayers.flights) return;
   condFlightLayer.clearLayers();
