@@ -406,8 +406,6 @@ tr:last-child td{border-bottom:none;}
 .adsb-ttl{font-family:var(--cond);font-weight:700;font-size:16.5px;letter-spacing:1.5px;color:var(--acc);text-transform:uppercase;display:flex;align-items:center;gap:6px;}
 .adsbdot{width:6px;height:6px;border-radius:50%;background:var(--grn);box-shadow:0 0 6px var(--grn);animation:pok 2s infinite;flex-shrink:0;}
 .adsb-wrap{position:relative;height:min(74vh,820px);min-height:420px;overflow:hidden;}
-#atcMap{position:absolute;inset:0;z-index:0;isolation:isolate;background:#06111f;}
-.atc-status{position:absolute;left:8px;bottom:8px;z-index:11;padding:4px 9px;border-radius:8px;background:rgba(5,18,34,0.85);color:#e8f4ff;font-family:var(--mono);font-size:13px;pointer-events:none;}
 .adsb-blocker{position:absolute;inset:0;z-index:9;background:transparent;pointer-events:auto;touch-action:none;}
 .adsb-blocker.unlocked{pointer-events:none;}
 .adsb-lock{position:absolute;top:8px;right:8px;z-index:12;min-width:44px;height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--bdrb);background:rgba(5,18,34,0.85);color:var(--acc);font-family:var(--cond);font-size:16.5px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;backdrop-filter:blur(8px);box-shadow:0 4px 12px rgba(0,0,0,0.45);transition:all .2s;-webkit-tap-highlight-color:transparent;}
@@ -3783,7 +3781,7 @@ html,body{max-width:100%;overflow-x:hidden;}
       </div>
       <div class="adsbcard">
         <div class="adsb-hd">
-          <div class="adsb-ttl"><span class="adsbdot"></span>&#9992; Live Traffic &mdash; up to 20,000 ft</div>
+          <div class="adsb-ttl"><span class="adsbdot"></span>&#9992; Live Traffic &mdash; ADS-B Exchange</div>
           <span style="font-family:var(--mono);font-size:16.5px;color:var(--muted);letter-spacing:1px;">Cura&ccedil;ao &middot; Aruba &middot; Bonaire FIR</span>
         </div>
         <div class="adsb-wrap" id="adsbWrap">
@@ -3792,9 +3790,8 @@ html,body{max-width:100%;overflow-x:hidden;}
             <span class="adsb-lock-label">LOCKED</span>
           </button>
           <div class="adsb-blocker" id="adsbBlocker"></div>
-          <a class="adsb-lock" id="adsbOpen" href="https://globe.adsbexchange.com/?lat=12.2&lon=-69.1&zoom=9&hideSidebar&hideButtons&enableLabels&extendedLabels=1&filterAltMax=20000" target="_blank" rel="noopener" style="right:116px;text-decoration:none;display:flex;align-items:center;" title="Open the live traffic map in its own tab"><span class="adsb-lock-label">&#8599; OPEN</span></a>
-          <div id="atcMap"></div>
-          <div id="atcStatus" class="atc-status">Loading traffic&hellip;</div>
+          <a class="adsb-lock" id="adsbOpen" href="https://globe.adsbexchange.com/?lat=12.2&lon=-69.1&zoom=9&hideSidebar&hideButtons&enableLabels&extendedLabels=1" target="_blank" rel="noopener" style="right:116px;text-decoration:none;display:flex;align-items:center;" title="Open the live traffic map in its own tab"><span class="adsb-lock-label">&#8599; OPEN</span></a>
+          <iframe id="adsbFrame" data-src="https://globe.adsbexchange.com/?lat=12.2&lon=-69.1&zoom=9&hideSidebar&hideButtons&enableLabels&extendedLabels=1" title="Live Air Traffic" referrerpolicy="no-referrer-when-downgrade" allow="fullscreen" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
         </div>
       </div>
       <div class="atc-windy-section">
@@ -5817,7 +5814,9 @@ function switchTab(name){
   }
   if(name==='atc'){
     if(typeof ensureAtcWindyMaps==='function') ensureAtcWindyMaps();
-    initAtcTraffic();
+    /* The traffic globe is set up when the tab is first shown. loading="lazy" on an iframe inside a hidden tab never fires on iOS, which left a black box. */
+    var af = byId('adsbFrame');
+    if(af && !af.getAttribute('src')){ af.setAttribute('src', af.dataset.src); }
   }
   if(name==='stations'){
     if(!stationsTabOpened){ stationsTabOpened = true; fetchStationsData(); }
@@ -13425,51 +13424,57 @@ window.refreshSpagPanel = refreshSpagPanel;
    plane. Endpoints are tried in order so one outage doesn't kill the layer. */
 // Centred on Curaçao/Hato (TNCC) with a tight radius — we only show Curaçao traffic.
 var FLIGHT_SRCS = [
-  'https://api.airplanes.live/v2/point/12.19/-68.96/90',
   'https://api.adsb.lol/v2/lat/12.19/lon/-68.96/dist/90',
-  'https://opendata.adsb.fi/api/v2/lat/12.19/lon/-68.96/dist/90'
+  'https://opendata.adsb.fi/api/v2/lat/12.19/lon/-68.96/dist/90',
+  'https://api.airplanes.live/v2/point/12.19/-68.96/90'
 ];
-/* Aircraft list for a radius in NM. Direct first; if the browser is refused
-   (no CORS), go through public relays. Replies older than 60 s are rejected so a
-   cached relay copy never shows as live traffic. Returns null on failure. */
-var __flightWhy = '', __flightRoute = null;
-async function getFlightData(radius){
-  var routes = [
-    function(u){ return u; },
-    function(u){ return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u + '?t=' + Math.floor(Date.now()/15000)); },
-    function(u){ return 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u); },
-    function(u){ return 'https://corsproxy.io/?url=' + encodeURIComponent(u); }
-  ];
-  var tries = [], seen = {}, deadline = Date.now() + 25000;
-  if(__flightRoute) tries.push(__flightRoute);          // last route that worked
-  routes.forEach(function(_, r){ FLIGHT_SRCS.forEach(function(_u, i){ tries.push([r, i]); }); });
-  __flightWhy = 'no reply';
-  for(var k = 0; k < tries.length && Date.now() < deadline; k++){
-    var t = tries[k]; if(seen[t]) continue; seen[t] = 1;
-    var ac = new AbortController();
-    var to = setTimeout(function(){ ac.abort(); }, 6000);
-    try{
-      var res = await fetch(routes[t[0]](FLIGHT_SRCS[t[1]].replace(/90$/, String(radius))), {signal: ac.signal, cache:'no-store'});
-      if(!res.ok){ __flightWhy = 'HTTP ' + res.status; continue; }
-      var j = await res.json();
-      var list = j && (j.ac || j.aircraft);
-      if(!list){ __flightWhy = 'unreadable reply'; continue; }
-      var when = +j.now || 0; if(when && when < 1e11) when *= 1000;
-      if(when && Date.now() - when > 60000){ __flightWhy = 'only old data'; continue; }
-      __flightRoute = t;
-      return list;
-    }catch(e){ __flightWhy = 'blocked or timed out'; }
-    finally{ clearTimeout(to); }
-  }
-  __flightRoute = null;
-  return null;
-}
 function planeSvg(col){
   // Plane pointing NORTH (0°); caller rotates the wrapper by the track angle.
   return '<svg width="26" height="26" viewBox="0 0 24 24" fill="'+col+'" stroke="rgba(0,0,0,0.55)" stroke-width="0.6">'+
     '<path d="M12 2 L13.4 3.2 13.4 9.3 21.5 14 21.5 15.7 13.4 13.4 13.4 19.4 16 21 16 22.3 12 21.2 8 22.3 8 21 10.6 19.4 10.6 13.4 2.5 15.7 2.5 14 10.6 9.3 10.6 3.2 Z"/></svg>';
 }
-function planeMarker(a){
+async function fetchCondFlights(){
+  // The 15s setInterval that drives this keeps running as long as the Flights
+  // toggle is on, regardless of which tab is showing — unlike the rain/
+  // satellite refresh loop, it had no check for a backgrounded app or a
+  // hidden Maps tab, so it silently kept polling a third-party API every 15s
+  // even when nothing was visible to show it on.
+  if(document.hidden) return;
+  var _mapTab = byId('tab-maps');
+  if(_mapTab && _mapTab.classList.contains('hidden')) return;
+  if(__flightBusy || !condFlightLayer || !__condMapLayers.flights) return;
+  __flightBusy = true;
+  var data = null;
+  for(var i=0;i<FLIGHT_SRCS.length;i++){
+    try{
+      var ac = new AbortController();
+      var to = setTimeout(function(){ ac.abort(); }, 8000);
+      var r = await fetch(FLIGHT_SRCS[i], {signal:ac.signal, headers:{'Accept':'application/json'}});
+      clearTimeout(to);
+      if(!r.ok) continue;
+      var j = await r.json();
+      if(j && (j.ac || j.aircraft)){ data = j.ac || j.aircraft; break; }
+    }catch(e){}
+  }
+  __flightBusy = false;
+  if(!data || !condFlightLayer || !__condMapLayers.flights) return;
+  condFlightLayer.clearLayers();
+  // ABC islands traffic — within range of any of the 3 airports (TNCA
+  // Aruba, TNCB Bonaire, TNCC Curaçao). All altitudes shown (climb, cruise,
+  // and overflights alike) per request — no altitude filtering.
+  var _ABC_AIRPORTS = [
+    {lat:12.502, lon:-70.015}, // TNCA Aruba
+    {lat:12.131, lon:-68.268}, // TNCB Bonaire
+    {lat:12.19,  lon:-68.96}   // TNCC Curaçao
+  ];
+  data = data.filter(function(a){
+    if(!a || a.lat==null || a.lon==null) return false;
+    for(var i=0;i<_ABC_AIRPORTS.length;i++){
+      if(knDist(_ABC_AIRPORTS[i].lat, _ABC_AIRPORTS[i].lon, a.lat, a.lon) <= 100) return true;
+    }
+    return false;
+  }).slice(0, 140);
+  data.forEach(function(a){
     var alt = a.alt_baro;
     var onGround = (alt === 'ground');
     var altFt = (typeof alt === 'number') ? alt : null;
@@ -13495,94 +13500,8 @@ function planeMarker(a){
       (a.r?'Reg: '+a.r+'<br>':'')+
       (a.hex?'<span style="color:var(--muted);font-size:16px">ICAO '+a.hex.toUpperCase()+'</span>':'')+'</div>';
     mk.bindPopup(popup, {maxWidth:200});
-    return mk;
-}
-
-/* ── ATC tab traffic map ─────────────────────────────────────────────
-   Our own Leaflet map fed by the same ADS-B feeds (no third-party page, so no
-   pop-ups). Shows aircraft on the ground up to ATC_MAX_ALT_FT; contacts with no
-   altitude are left out. */
-var ATC_MAX_ALT_FT = 20000;
-var atcMap = null, atcPlaneLayer = null, __atcTimer = null, __atcBusy = false, __atcLastOk = 0;
-function atcBelowCeiling(a){
-  if(!a || a.lat == null || a.lon == null) return false;
-  if(a.alt_baro === 'ground') return true;
-  var ft = (typeof a.alt_baro === 'number') ? a.alt_baro : a.alt_geom;
-  return typeof ft === 'number' && ft <= ATC_MAX_ALT_FT;
-}
-function atcVisible(){
-  var tab = byId('tab-atc');
-  return !document.hidden && !!tab && !tab.classList.contains('hidden');
-}
-async function fetchAtcTraffic(){
-  if(__atcBusy || !atcMap || !atcVisible()) return;
-  __atcBusy = true;
-  var data = null;
-  try{ data = await getFlightData(150); } finally { __atcBusy = false; }
-  var st = byId('atcStatus');
-  if(!data){
-    // keep recent planes briefly, then clear so stale positions never look live
-    if(Date.now() - __atcLastOk > 60000) atcPlaneLayer.clearLayers();
-    if(st) st.textContent = 'Flight data unavailable (' + __flightWhy + ') \u2014 retrying';
-    return;
-  }
-  __atcLastOk = Date.now();
-  var shown = data.filter(atcBelowCeiling).slice(0, 140);
-  atcPlaneLayer.clearLayers();
-  shown.forEach(function(a){ planeMarker(a).addTo(atcPlaneLayer); });
-  if(st) st.textContent = shown.length + ' aircraft \u2264 20,000 ft \u00b7 ' + new Date().toISOString().slice(11,16) + ' UTC';
-}
-function initAtcTraffic(tries){
-  if(!window.L){   // Leaflet loads deferred
-    if((tries || 0) < 20) setTimeout(function(){ initAtcTraffic((tries || 0) + 1); }, 300);
-    else { var st = byId('atcStatus'); if(st) st.textContent = 'Map library did not load'; }
-    return;
-  }
-  if(!byId('atcMap')) return;
-  if(!atcMap){
-    atcMap = L.map('atcMap', {center:[12.25,-69.1], zoom:8, zoomControl:false});
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {maxZoom:14, attribution:'Tiles &copy; Esri'}).addTo(atcMap);
-    [['TNCA',12.502,-70.015],['TNCC',12.19,-68.96],['TNCB',12.131,-68.268]].forEach(function(p){
-      L.circleMarker([p[1],p[2]], {radius:4, color:'#4db8ff', weight:2, fillOpacity:.8, interactive:false}).addTo(atcMap)
-        .bindTooltip(p[0], {permanent:true, direction:'bottom'});
-    });
-    atcPlaneLayer = L.layerGroup().addTo(atcMap);
-    __atcTimer = setInterval(fetchAtcTraffic, 15000);
-  }
-  setTimeout(function(){ atcMap.invalidateSize(); fetchAtcTraffic(); }, 60);
-}
-
-async function fetchCondFlights(){
-  // The 15s setInterval that drives this keeps running as long as the Flights
-  // toggle is on, regardless of which tab is showing — unlike the rain/
-  // satellite refresh loop, it had no check for a backgrounded app or a
-  // hidden Maps tab, so it silently kept polling a third-party API every 15s
-  // even when nothing was visible to show it on.
-  if(document.hidden) return;
-  var _mapTab = byId('tab-maps');
-  if(_mapTab && _mapTab.classList.contains('hidden')) return;
-  if(__flightBusy || !condFlightLayer || !__condMapLayers.flights) return;
-  __flightBusy = true;
-  var data = await getFlightData(90);
-  __flightBusy = false;
-  if(!data || !condFlightLayer || !__condMapLayers.flights) return;
-  condFlightLayer.clearLayers();
-  // ABC islands traffic — within range of any of the 3 airports (TNCA
-  // Aruba, TNCB Bonaire, TNCC Curaçao). All altitudes shown (climb, cruise,
-  // and overflights alike) per request — no altitude filtering.
-  var _ABC_AIRPORTS = [
-    {lat:12.502, lon:-70.015}, // TNCA Aruba
-    {lat:12.131, lon:-68.268}, // TNCB Bonaire
-    {lat:12.19,  lon:-68.96}   // TNCC Curaçao
-  ];
-  data = data.filter(function(a){
-    if(!a || a.lat==null || a.lon==null) return false;
-    for(var i=0;i<_ABC_AIRPORTS.length;i++){
-      if(knDist(_ABC_AIRPORTS[i].lat, _ABC_AIRPORTS[i].lon, a.lat, a.lon) <= 100) return true;
-    }
-    return false;
-  }).slice(0, 140);
-  data.forEach(function(a){ planeMarker(a).addTo(condFlightLayer); });
+    mk.addTo(condFlightLayer);
+  });
   var _ts = document.getElementById('condMapTs');
   if(_ts && __condMapLayers.flights) _ts.textContent = '· '+data.length+' aircraft · '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+' UTC';
 }
